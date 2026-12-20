@@ -184,6 +184,23 @@ final class TaskStore {
         try records("SELECT id,record FROM tasks WHERE id=?", id).first
     }
 
+    // The panel routes text to the current session, not to an addressable ID.
+    // Fail closed if the requested task isn't the only in-flight task.
+    func relayTarget(_ id: Int64) throws -> TaskRecord {
+        let sql = """
+        SELECT id,record FROM tasks WHERE id=? OR
+            json_extract(CAST(record AS TEXT), '$.state') IN
+            ('active','running','queued','pending','waiting') LIMIT 2
+        """
+        let rows = try records(sql, id)
+        guard rows.count == 1, let task = rows.first, task.id == id,
+              task.source == "typed", task.submission_id?.isEmpty == false,
+              task.phase == "running", task.deactivated == nil else {
+            throw FeedbackError("无法确认指定 ID 是唯一正在执行的文字任务。")
+        }
+        return task
+    }
+
     func match(after baseline: Int64, since: Double, text: String) throws -> TaskRecord? {
         let rows = try records("SELECT id,record FROM tasks WHERE id>? ORDER BY id LIMIT 101", baseline)
         let matches = rows.filter { $0.source == "typed" && $0.created >= since && $0.request == text }
@@ -421,9 +438,9 @@ func focused(_ field: AXUIElement, in root: AXUIElement) -> Bool {
     return CFEqual(current, field) && get(field, "AXFocused") as? Bool == true
 }
 
-func verifyEditor(_ field: AXUIElement, in root: AXUIElement, expected: String) {
+func verifyEditor(_ field: AXUIElement, in root: AXUIElement, expected: String, relay: Bool) {
     let ready = stableEditor(timeout: expected.isEmpty ? 2 : 0.4) {
-        guard get(field, "AXPlaceholderValue") as? String == "Control computer",
+        guard relay || get(field, "AXPlaceholderValue") as? String == "Control computer",
               get(field, "AXValue") as? String == expected else { return .unsafe }
         guard focused(field, in: root), get(field, "AXEnabled") as? Bool != false else {
             return expected.isEmpty ? .waiting : .unsafe
@@ -463,14 +480,20 @@ func typeText(_ text: String, pid: pid_t, field: AXUIElement, root: AXUIElement)
     }
 }
 
-func send(_ text: String, to field: AXUIElement, in root: AXUIElement) -> Double {
+func send(_ text: String, to field: AXUIElement, in root: AXUIElement,
+          recheck: (() throws -> Void)? = nil) throws -> Double {
     var pid: pid_t = 0
     guard AXUIElementGetPid(root, &pid) == .success, pid > 0,
           let down = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: true),
           let up = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: false)
     else { fail("无法创建定向回车事件。") }
+    try recheck?()
     typeText(text, pid: pid, field: field, root: root)
-    verifyEditor(field, in: root, expected: text)
+    verifyEditor(field, in: root, expected: text, relay: recheck != nil)
+    try recheck?()
+    guard focused(field, in: root), get(field, "AXValue") as? String == text else {
+        fail("提交前焦点或文字已改变，未发送。请检查 Skydive 草稿。")
+    }
     let submittedAt = Date().timeIntervalSince1970
     for event in [down, up] {
         event.flags = []
@@ -479,7 +502,7 @@ func send(_ text: String, to field: AXUIElement, in root: AXUIElement) -> Double
     return submittedAt
 }
 
-func prepareInput() -> (AXUIElement, AXUIElement) {
+func prepareInput(relay: Bool = false) -> (AXUIElement, AXUIElement) {
     guard let root = activateOpenLauncher() else {
         fail("请先手动打开 Skydive 的文字输入面板，未提交。")
     }
@@ -490,7 +513,8 @@ func prepareInput() -> (AXUIElement, AXUIElement) {
     }) else {
         fail("Skydive 面板已打开，但未找到唯一的文字框。请确认面板显示 Control computer，未提交。")
     }
-    guard get(field, "AXPlaceholderValue") as? String == "Control computer" else {
+    // The same Instructions editor can have a different hint while working.
+    guard relay || get(field, "AXPlaceholderValue") as? String == "Control computer" else {
         fail("Skydive 未处于纯文字待命状态。请先结束语音并确认文字框显示 Control computer。")
     }
     guard get(field, "AXValue") as? String == "" else { fail("存在草稿或无法读取文字框，已停止。") }
@@ -498,7 +522,7 @@ func prepareInput() -> (AXUIElement, AXUIElement) {
         _ = press(field)
         AXUIElementSetAttributeValue(field, "AXFocused" as CFString, kCFBooleanTrue)
     }
-    verifyEditor(field, in: root, expected: "")
+    verifyEditor(field, in: root, expected: "", relay: relay)
     return (root, field)
 }
 #endif
@@ -528,11 +552,48 @@ func canSubmit(in store: TaskStore, after dependency: Int64?) throws -> Bool {
     return true
 }
 
+func lockSender() -> Int32 {
+    let lock = open(CommandLine.arguments[0], O_RDONLY)
+    guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0 else { fail("发送器正忙或无法锁定程序。") }
+    return lock
+}
+
+// Relay exactly one user utterance. No title protocol, task queue or Stop action.
+func relay(_ text: String, to id: Int64) -> Int32 {
+    let started = ProcessInfo.processInfo.systemUptime
+    let lock = lockSender()
+    defer { close(lock) }
+    do {
+        let store = try TaskStore()
+        let target = try store.relayTarget(id)
+        func recheck() throws {
+            let current = try store.relayTarget(id)
+            guard current.submission_id == target.submission_id, current.request == target.request else {
+                throw FeedbackError("任务标识已变化。")
+            }
+        }
+        #if SKYDIVE_TEST_INPUT
+        try recheck()
+        FileHandle.standardError.write(Data((text + "\n").utf8))
+        #else
+        let (root, field) = prepareInput(relay: true)
+        _ = try send(text, to: field, in: root, recheck: recheck)
+        #endif
+        let elapsed = ((ProcessInfo.processInfo.systemUptime - started) * 1000).rounded()
+        emit("relay_sent", note: "已向 Skydive 发出文字，执行情况请查原任务。",
+             fields: ["target_task_id": id, "input_ms": elapsed])
+        return 0
+    } catch {
+        emit("relay_not_sent", note: feedbackMessage(error) + " 未提交，请检查是否有残留草稿。",
+             fields: ["target_task_id": id])
+        return 2
+    }
+}
+
 func checkOrSend(_ text: String?, timeout: Double, delegated: Bool = false,
                  after dependency: Int64? = nil) -> Int32 {
     let started = ProcessInfo.processInfo.systemUptime
-    let lock = open(CommandLine.arguments[0], O_RDONLY)
-    guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0 else { fail("发送器正忙或无法锁定程序。") }
+    let lock = lockSender()
     defer { close(lock) }
 
     var store: TaskStore?
@@ -561,7 +622,9 @@ func checkOrSend(_ text: String?, timeout: Double, delegated: Bool = false,
     FileHandle.standardError.write(Data((text + "\n").utf8))
     let submittedAt = Date().timeIntervalSince1970
     #else
-    let submittedAt = send(text, to: field, in: root)
+    let submittedAt: Double
+    do { submittedAt = try send(text, to: field, in: root) }
+    catch { fail(feedbackMessage(error) + " 未提交。") }
     #endif
     let timing = delegated ? SubmissionTiming(start: started, sent: ProcessInfo.processInfo.systemUptime,
                                                sentWall: submittedAt) : nil
@@ -598,11 +661,11 @@ func checkOrSend(_ text: String?, timeout: Double, delegated: Bool = false,
 }
 
 func run() -> Int32 {
-    let usage = "用法：skylive warmup | check | delegate [--after ID] [--timeout 秒] [指令] | send [--status-only] [--after ID] [--timeout 秒] [单行指令] | status ID | wait ID [--timeout 秒]"
+    let usage = "用法：skylive warmup | check | delegate [--after ID] [--timeout 秒] [指令] | relay ID [原话] | send [--status-only] [--after ID] [--timeout 秒] [单行指令] | status ID | wait ID [--timeout 秒]"
     var args = Array(CommandLine.arguments.dropFirst())
     guard !args.isEmpty else { fail(usage) }
     let action = args.removeFirst()
-    if action == "--version" && args.isEmpty { print("skylive 4.4.0"); return 0 }
+    if action == "--version" && args.isEmpty { print("skylive 4.5.0"); return 0 }
     let delegated = action == "delegate"
     if delegated && args.contains("--status-only") { fail("委派必须等待标题结果。") }
     let statusOnly = action == "send" && args.first == "--status-only"
@@ -641,7 +704,13 @@ func run() -> Int32 {
     case "check", "warmup":
         guard args.isEmpty else { fail(usage) }
         return checkOrSend(nil, timeout: timeout)
-    case "send", "delegate":
+    case "send", "delegate", "relay":
+        var target: Int64?
+        if action == "relay" {
+            guard let first = args.first, let id = Int64(first), id > 0 else { fail(usage) }
+            target = id
+            args.removeFirst()
+        }
         guard args.count <= 1 else { fail(usage) }
         let input: String
         if let value = args.first {
@@ -652,11 +721,18 @@ func run() -> Int32 {
             else { fail("请通过标准输入或参数提供 UTF-8 文字。") }
             input = value
         }
-        let text = delegated ? combineSteps(input) : input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, text.utf8.count <= 8192,
+        let text: String
+        if target != nil {
+            // Strip only the here-document line ending. Preserve wording and spaces.
+            text = args.isEmpty && input.last?.isNewline == true ? String(input.dropLast()) : input
+        } else {
+            text = delegated ? combineSteps(input) : input.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.utf8.count <= 8192,
               text.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil else {
             fail("请输入一条非空单行指令，最多 8192 个 UTF-8 字节。")
         }
+        if let target { return relay(text, to: target) }
         let prompt = statusOnly ? text : TitleProtocol.wrap(text)
         guard prompt.utf8.count <= 8192 else {
             fail("加上标题回传指令后超过 8192 字节，请缩短指令或指定 --status-only。")
