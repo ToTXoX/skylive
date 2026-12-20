@@ -1,0 +1,32 @@
+.build/
+.swiftpm/
+.DS_Store
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local build products
+/skydive/scripts/skydive
+/skydive/scripts/build.*/
+
+# Local experiments, screenshots and task history
+/research/
+/test-results/
+*.sqlite*
+*.db
+*.db-wal
+*.db-shm
+*.log
+skydive-receipt-*.json
+skydive-mode-*.json
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+.secrets/
