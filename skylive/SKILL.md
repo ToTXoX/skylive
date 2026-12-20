@@ -1,9 +1,11 @@
 ---
-name: skydive
-description: 用 Skydive 操作 Mac 并等待真实回执。适用于“用 Skydive”“Sky Dive”“小爱同学 … over”、$skydive，以及 GPT Live 或文字对话里承接该操作的省略说法（“再加十”“点进去”）、追问后补齐的参数和进度查询。结合上下文自动续接，无需重复点名。普通聊天、解释、引用、否定调用或讨论技能时不执行。
+name: skylive
+description: 用 Skydive 操作 Mac 并等待真实回执。适用于“用 Skydive”“用 skylive”“Sky Dive”“小爱同学 … over”、$skylive，以及 GPT Live 或文字对话里承接该操作的省略说法（“再加十”“点进去”）、追问后补齐的参数和进度查询。结合上下文自动续接，无需重复点名。普通聊天、解释、引用、否定调用或讨论技能时不执行。
 ---
 
-# Skydive V4.3.1
+# skylive V4.4.0
+
+skylive 是连接智能体与 Skydive 的第三方技能。直接使用技能目录内的通用可执行文件 `./scripts/skylive`。安装时无需编译、检查权限或唤起面板。仅在程序明确报告缺少辅助功能权限时，才提示用户按系统提示授权。
 
 用户自行打开 Skydive 的文字输入面板。技能先确认面板已打开，必要时将后台的 Skydive 切到前台，再查找并聚焦文字框。面板未打开、已隐藏或最小化时提示用户显示面板并停止，不代为启动。查询历史任务只读本机任务库，不激活窗口。
 
@@ -13,7 +15,7 @@ description: 用 Skydive 操作 Mac 并等待真实回执。适用于“用 Skyd
 
 结合当前用户原话、最近的操作目标和执行结果判断。GPT Live 交接时一起看 `input`、`transcript_delta` 和当前对话，区分用户请求、助手话语和重复片段。用户无需开关或重复唤醒。不要把过去用过 Skydive 或曾收到回执当作继续操作的授权。
 
-- **明确委派**。用户指定 Skydive 执行具体操作时，实际调用 `delegate` 并等待结果。缺关键参数先问清。若用户只补了“358”，与尚未完成的“让 Skydive 用计算器算 789 乘以……”合并后只提交一次。
+- **明确委派**。用户指定 Skydive 或 skylive 执行具体操作时，实际调用 `delegate` 并等待结果。缺关键参数先问清。若用户只补了“358”，与尚未完成的“让 Skydive 用计算器算 789 乘以……”合并后只提交一次。
 - **自然续接**。用户在同一目标上要求下一步，即使省略技能名，也照样调用 `delegate --after ID`。例如计算器刚返回结果后说“再加 12”，提交“在 Mac 计算器当前显示值上加 12，按等号并返回显示的数字”。再说“除以三”就继续用计算器。刚打开搜索结果后说“点开第二个”也同理。明确关联的后续操作无需再确认委派方式。
 - **查询**。“好了吗”“刚才的结果呢”只查对应回执，不提交新任务。上一步尚未结束时先等它，用户改口或要求停止时不要把原计划继续排队，也不要声称已取消原生任务。
 - **结束或换题**。“为什么是这个数”“你自己算”“别操作了”、闲聊、引用示例、讨论或修改技能均不提交。新话题按新请求独立判断。用户明确指回先前操作时再结合该目标判断。若指代有多个可能、操作意图不清或依赖的上一步结果无法确认，先问一个简短的澄清问题。
@@ -28,18 +30,18 @@ description: 用 Skydive 操作 Mac 并等待真实回执。适用于“用 Skyd
 3. 在技能目录使用带引号的 here-document，结束标记不得出现在正文中。首次或独立的新请求用 `delegate`。依赖上一步结果或留下的界面时，使用 `delegate --after ID`，ID 取自上一步回执。从上下文提取 ID，无需用户重复说明。若没有对应 ID 或上一步未验证成功，停止依赖操作，不要改成独立提交。程序自动附加标题格式和随机码，完整指令最多 8192 个 UTF-8 字节。
 
 ```sh
-./scripts/skydive delegate <<'SKYDIVE_INPUT'
+./scripts/skylive delegate <<'SKYLIVE_INPUT'
 打开 Mac 计算器，清空当前输入。
 计算 789 × 358，按等号，保留显示结果并返回数字。
-SKYDIVE_INPUT
+SKYLIVE_INPUT
 ```
 
 假设上一步成功返回的 `task_id` 为 123，用户接着说“再加 12”，按下面的示例调用。将 123 换成真实 ID。
 
 ```sh
-./scripts/skydive delegate --after 123 <<'SKYDIVE_INPUT'
+./scripts/skylive delegate --after 123 <<'SKYLIVE_INPUT'
 在 Mac 计算器当前显示值上加 12，按等号并返回显示的数字。
-SKYDIVE_INPUT
+SKYLIVE_INPUT
 ```
 
 4. 运行工具若先返回进程句柄，继续读取**同一进程**，直到结束。默认等 90 秒，可用 `--timeout 120` 延长。只在真实收到 accepted 或有效终态时报告已接收。未取得结果时最多汇报进度，不提前回答。程序只读查询本机任务库，数据库不可用时严格委派会在提交前停止。
@@ -47,12 +49,12 @@ SKYDIVE_INPUT
 
 ## 进度、续查与异常
 
-- 已知任务 ID 时用 `./scripts/skydive status ID` 或 `./scripts/skydive wait ID --timeout 60`。从本轮调用的 accepted 或终态事件取 ID。记录续接任务自己返回的新 ID，保留前置任务原 ID。查不到时不猜测。
+- 已知任务 ID 时用 `./scripts/skylive status ID` 或 `./scripts/skylive wait ID --timeout 60`。从本轮调用的 accepted 或终态事件取 ID。记录续接任务自己返回的新 ID，保留前置任务原 ID。查不到时不猜测。
 - `phase` 为 accepted 只代表收到任务，queued 表示排队，running 表示正在执行，completed 表示任务已结束。暂停、受阻、取消、失败须如实反馈，不能只看 done。
 - `delegate` 的 `input_ms` 是从技能开始准备到发送回车的时间，`accept_ms` 是回车到原生任务创建，`queue_ms` 是创建到激活，`execution_ms` 是激活到停止，`feedback_ms` 是停止到读出最终回执，`elapsed_ms` 是本次技能调用总耗时，单位毫秒。缺失时间戳的阶段不推算。只在用户关心时汇报耗时。
 - `busy` 表示有任务正在执行或排队，新指令未提交。若返回的是前置任务的 ID，只能用于续查该前置任务。`dependency_unverified` 表示指定的前置任务不存在或没有有效的成功标题，不得去掉 `--after` 强行提交。
 - 超时或进程中断后，有 ID 就只续查该任务，仅用 `answer_ready=true` 的 result。若回车已发出但没有取得 ID，说明提交情况无法确认。停止追加，不自动重发。遇到 no_result、unknown、缺失或错误标题时不能自行补答。blocked 时说明 blocked_reason。
 - `delegate` 退出码 2 表示未发送，3 表示回执未确认，4 表示受阻或停止。不要用 send 绕过等待。只有用户明确只要状态或拒绝标题回传时使用 `send --status-only`，等待状态结束且不代答。
-- 仅要求检查或预热时运行 `./scripts/skydive warmup`，它只检查并聚焦已打开的输入框。正常请求直接委派即可。
+- 仅要求检查或预热时运行 `./scripts/skylive warmup`，它只检查并聚焦已打开的输入框。正常请求直接委派即可。
 
-标题可见且可能留存，不得要求标题返回密码、令牌等秘密。不截图、不使用 OCR、不监听目标应用、不全局粘贴、不启动语音或自动点击继续。多账号仅在确认目标后通过 SKYDIVE_TASK_DB 指定数据库。可执行文件缺失或架构不兼容时运行 `./scripts/build.sh`。
+标题可见且可能留存，不得要求标题返回密码、令牌等秘密。不截图、不使用 OCR、不监听目标应用、不全局粘贴、不启动语音或自动点击继续。多账号仅在确认目标后通过 SKYDIVE_TASK_DB 指定数据库。可执行文件缺失时，重新获取完整的 `skylive/` 目录并保留执行权限。

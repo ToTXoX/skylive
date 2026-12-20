@@ -10,8 +10,21 @@ import tempfile
 import time
 import unittest
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "skydive/scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "skylive/scripts"
 TEXT = "只测试：中文 'hello' $HOME"
+
+
+class BundledCLITests(unittest.TestCase):
+    def test_universal_cli_runs_without_setup(self):
+        cli = SCRIPTS / "skylive"
+        subprocess.run(["lipo", cli, "-verify_arch", "arm64", "x86_64"], check=True)
+        subprocess.run(["codesign", "--verify", "--strict", "--all-architectures", cli],
+                       check=True)
+        with tempfile.TemporaryDirectory() as folder:
+            result = subprocess.run([cli, "--version"], cwd=folder, env={"HOME": folder},
+                                    capture_output=True, text=True, check=True, timeout=5)
+        self.assertRegex(result.stdout.strip(), r"^skylive \d+\.\d+\.\d+$")
+        self.assertEqual(result.stderr, "")
 
 
 class FeedbackTests(unittest.TestCase):
@@ -20,7 +33,7 @@ class FeedbackTests(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.temp.cleanup)
         cls.mock = Path(cls.temp.name) / "mock"
-        subprocess.run(["swiftc", "-D", "SKYDIVE_TEST_INPUT", SCRIPTS / "skydive.swift",
+        subprocess.run(["swiftc", "-D", "SKYDIVE_TEST_INPUT", SCRIPTS / "skylive.swift",
                         "-o", cls.mock], check=True)
 
     def setUp(self):
@@ -42,7 +55,7 @@ class FeedbackTests(unittest.TestCase):
                             (n, json.dumps(row).encode()))
 
     def call(self, *args, status=0, binary=None, data=""):
-        result = subprocess.run([binary or SCRIPTS / "skydive", *args], env=self.env,
+        result = subprocess.run([binary or SCRIPTS / "skylive", *args], env=self.env,
                                 text=True, input=data, capture_output=True, timeout=3)
         self.assertEqual(result.returncode, status, result.stderr + result.stdout)
         self.assertNotIn(TEXT, result.stdout)

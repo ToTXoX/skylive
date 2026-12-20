@@ -385,6 +385,11 @@ func launcherWindow(in root: AXUIElement) -> AXUIElement? {
 func activateOpenLauncher() -> AXUIElement? {
     let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.sky.dive")
     guard apps.count == 1, let instance = apps.first, !instance.isHidden else { return nil }
+    // Only panel operations need accessibility. macOS prompts only if untrusted.
+    let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+    guard AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary) else {
+        fail("缺少辅助功能权限，未提交。请在系统设置 → 隐私与安全性 → 辅助功能中允许系统提示的应用，然后重试。")
+    }
     let root = AXUIElementCreateApplication(instance.processIdentifier)
     AXUIElementSetMessagingTimeout(root, 1)
     guard let window = launcherWindow(in: root) else { return nil }
@@ -475,7 +480,6 @@ func send(_ text: String, to field: AXUIElement, in root: AXUIElement) -> Double
 }
 
 func prepareInput() -> (AXUIElement, AXUIElement) {
-    guard AXIsProcessTrusted() else { fail("请在系统设置 → 隐私与安全性 → 辅助功能中允许运行脚本的应用。") }
     guard let root = activateOpenLauncher() else {
         fail("请先手动打开 Skydive 的文字输入面板，未提交。")
     }
@@ -594,11 +598,11 @@ func checkOrSend(_ text: String?, timeout: Double, delegated: Bool = false,
 }
 
 func run() -> Int32 {
-    let usage = "用法：skydive warmup | check | delegate [--after ID] [--timeout 秒] [指令] | send [--status-only] [--after ID] [--timeout 秒] [单行指令] | status ID | wait ID [--timeout 秒]"
+    let usage = "用法：skylive warmup | check | delegate [--after ID] [--timeout 秒] [指令] | send [--status-only] [--after ID] [--timeout 秒] [单行指令] | status ID | wait ID [--timeout 秒]"
     var args = Array(CommandLine.arguments.dropFirst())
     guard !args.isEmpty else { fail(usage) }
     let action = args.removeFirst()
-    if action == "--version" && args.isEmpty { print("skydive 4.3.1"); return 0 }
+    if action == "--version" && args.isEmpty { print("skylive 4.4.0"); return 0 }
     let delegated = action == "delegate"
     if delegated && args.contains("--status-only") { fail("委派必须等待标题结果。") }
     let statusOnly = action == "send" && args.first == "--status-only"

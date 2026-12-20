@@ -1,6 +1,6 @@
 interface:
-  display_name: "Skydive V4.3.1"
+  display_name: "skylive"
   short_description: "通过已打开的 Skydive 操作 Mac，按原生任务 ID 查询和续接操作"
-  default_prompt: "请用 $skydive 打开 Mac 计算器，等它返回执行结果。"
+  default_prompt: "请用 $skylive 打开 Mac 计算器，等它返回执行结果。"
 policy:
   allow_implicit_invocation: true
