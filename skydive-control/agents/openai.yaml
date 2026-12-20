@@ -1,6 +1,6 @@
 interface:
-  display_name: "skylive"
+  display_name: "skydive-control"
   short_description: "用 Skydive 操作 Mac，原话转发执行中的打断、改口和终止指令"
-  default_prompt: "请用 $skylive 打开 Mac 计算器，等它返回执行结果。"
+  default_prompt: "请用 $skydive-control 让 Skydive 打开 Mac 计算器，等它返回执行结果。"
 policy:
   allow_implicit_invocation: true

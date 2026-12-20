@@ -362,7 +362,7 @@ func stableEditor(timeout: Double, sample: () -> EditorSample) -> Bool {
         }
         let remaining = deadline - ProcessInfo.processInfo.systemUptime
         if remaining <= 0 { break }
-        Thread.sleep(forTimeInterval: min(0.02, remaining))
+        RunLoop.current.run(until: Date().addingTimeInterval(min(0.025, remaining)))
     } while ProcessInfo.processInfo.systemUptime < deadline
     return false
 }
@@ -397,54 +397,62 @@ func launcherWindow(in root: AXUIElement) -> AXUIElement? {
     return windows[0]
 }
 
-// A background launcher may expose its window but no editor until activation.
-// Activate only after identifying the panel the user has already opened.
-func activateOpenLauncher() -> AXUIElement? {
-    let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.sky.dive")
-    guard apps.count == 1, let instance = apps.first, !instance.isHidden else { return nil }
-    // Only panel operations need accessibility. macOS prompts only if untrusted.
-    let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-    guard AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary) else {
-        fail("缺少辅助功能权限，未提交。请在系统设置 → 隐私与安全性 → 辅助功能中允许系统提示的应用，然后重试。")
-    }
-    let root = AXUIElementCreateApplication(instance.processIdentifier)
-    AXUIElementSetMessagingTimeout(root, 1)
-    guard let window = launcherWindow(in: root) else { return nil }
-    if !instance.isActive && !instance.activate(options: []) {
-        AXUIElementSetAttributeValue(root, "AXFrontmost" as CFString, kCFBooleanTrue)
+// Activation is asynchronous. Only raise a launcher the user already opened.
+func activate(_ instance: NSRunningApplication, root: AXUIElement, window: AXUIElement, retry: Bool) {
+    if retry || get(root, "AXFrontmost") as? Bool != true {
+        let requested = instance.activate(options: [])
+        if retry || !requested {
+            AXUIElementSetAttributeValue(root, "AXFrontmost" as CFString, kCFBooleanTrue)
+        }
     }
     if get(window, "AXMain") as? Bool != true {
         AXUIElementSetAttributeValue(window, "AXMain" as CFString, kCFBooleanTrue)
     }
-    return root
+    if retry { AXUIElementPerformAction(window, kAXRaiseAction as CFString) }
 }
 
-func instructions(in window: AXUIElement) -> AXUIElement? {
+func isEditor(_ node: AXUIElement) -> Bool {
+    let role = get(node, "AXRole") as? String
+    guard role == "AXTextArea" || role == "AXTextField" else { return false }
+    return get(node, "AXDescription") as? String == "Instructions"
+        || get(node, "AXPlaceholderValue") as? String == "Control computer"
+}
+
+func instructions(in window: AXUIElement, root: AXUIElement) -> [AXUIElement] {
     var queue = [window]
+    // During a rebuild the focused control may be absent from AXChildren.
+    // Never take a focused control from a different window.
+    if let focused = get(root, "AXFocusedUIElement"),
+       CFGetTypeID(focused) == AXUIElementGetTypeID() {
+        let field = focused as! AXUIElement
+        if let owner = get(field, "AXWindow"), CFEqual(owner, window), isEditor(field) {
+            queue.append(field)
+        }
+    }
+    var seen = Set<AXUIElement>()
     var matches = [AXUIElement]()
     while let node = queue.popLast() {
-        if get(node, "AXRole") as? String == "AXTextArea",
-           get(node, "AXDescription") as? String == "Instructions" {
+        guard seen.insert(node).inserted else { continue }
+        if isEditor(node) {
             matches.append(node)
         } else {
             queue.append(contentsOf: children(node))
         }
     }
-    return matches.count == 1 ? matches.first : nil
+    return matches
 }
 
 func focused(_ field: AXUIElement, in root: AXUIElement) -> Bool {
-    guard let current = get(root, "AXFocusedUIElement") else { return false }
+    guard get(root, "AXFrontmost") as? Bool == true,
+          let current = get(root, "AXFocusedUIElement") else { return false }
     return CFEqual(current, field) && get(field, "AXFocused") as? Bool == true
 }
 
-func verifyEditor(_ field: AXUIElement, in root: AXUIElement, expected: String, relay: Bool) {
-    let ready = stableEditor(timeout: expected.isEmpty ? 2 : 0.4) {
-        guard relay || get(field, "AXPlaceholderValue") as? String == "Control computer",
-              get(field, "AXValue") as? String == expected else { return .unsafe }
-        guard focused(field, in: root), get(field, "AXEnabled") as? Bool != false else {
-            return expected.isEmpty ? .waiting : .unsafe
-        }
+func verifyTypedText(_ text: String, field: AXUIElement, root: AXUIElement, relay: Bool) {
+    let ready = stableEditor(timeout: 0.4) {
+        guard focused(field, in: root), get(field, "AXEnabled") as? Bool != false,
+              relay || get(field, "AXPlaceholderValue") as? String == "Control computer",
+              get(field, "AXValue") as? String == text else { return .unsafe }
         return .ready
     }
     if !ready { fail("文字框未稳定、失焦或草稿已变化，未提交。请检查 Skydive 草稿。") }
@@ -489,7 +497,7 @@ func send(_ text: String, to field: AXUIElement, in root: AXUIElement,
     else { fail("无法创建定向回车事件。") }
     try recheck?()
     typeText(text, pid: pid, field: field, root: root)
-    verifyEditor(field, in: root, expected: text, relay: recheck != nil)
+    verifyTypedText(text, field: field, root: root, relay: recheck != nil)
     try recheck?()
     guard focused(field, in: root), get(field, "AXValue") as? String == text else {
         fail("提交前焦点或文字已改变，未发送。请检查 Skydive 草稿。")
@@ -503,27 +511,68 @@ func send(_ text: String, to field: AXUIElement, in root: AXUIElement,
 }
 
 func prepareInput(relay: Bool = false) -> (AXUIElement, AXUIElement) {
-    guard let root = activateOpenLauncher() else {
-        fail("请先手动打开 Skydive 的文字输入面板，未提交。")
+    let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.openai.sky.dive")
+    guard apps.count == 1, let instance = apps.first, !instance.isHidden else {
+        fail("请先手动打开或显示 Skydive 的文字输入面板，未提交。")
     }
-    // Activation can rebuild the accessibility tree. Reacquire the window on
-    // the same process, without repeatedly raising it or sending any input.
-    guard let field = waitFor(2, interval: 0.05, {
-        launcherWindow(in: root).flatMap { instructions(in: $0) }
-    }) else {
-        fail("Skydive 面板已打开，但未找到唯一的文字框。请确认面板显示 Control computer，未提交。")
+    let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+    guard AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary) else {
+        fail("缺少辅助功能权限，未提交。请在系统设置 → 隐私与安全性 → 辅助功能中允许系统提示的应用，然后重试。")
     }
-    // The same Instructions editor can have a different hint while working.
-    guard relay || get(field, "AXPlaceholderValue") as? String == "Control computer" else {
-        fail("Skydive 未处于纯文字待命状态。请先结束语音并确认文字框显示 Control computer。")
+    let root = AXUIElementCreateApplication(instance.processIdentifier)
+    AXUIElementSetMessagingTimeout(root, 1)
+    var reason = "未找到文字框"
+    // Only discovery may retry. Typing and Return are outside this loop.
+    for retry in [false, true] {
+        guard !instance.isHidden, let window = waitFor(0.5, { launcherWindow(in: root) }) else {
+            fail("未找到唯一可见的 Skydive 面板，请确认已打开且未最小化。未提交。")
+        }
+        activate(instance, root: root, window: window, retry: retry)
+        var candidate: AXUIElement?
+        let ready = stableEditor(timeout: retry ? 1.8 : 0.8) {
+            guard get(root, "AXFrontmost") as? Bool == true else {
+                reason = "未能激活 Skydive，请将其切到前台"
+                return .waiting
+            }
+            guard let current = launcherWindow(in: root) else {
+                reason = "Skydive 面板不可用"
+                return .waiting
+            }
+            let matches = instructions(in: current, root: root)
+            if matches.count > 1 { fail("Skydive 面板中有多个可能的文字框，未提交。") }
+            guard let field = matches.first else {
+                reason = "Skydive 已在前台，但未加载可识别的指令框"
+                return .waiting
+            }
+            guard let draft = get(field, "AXValue") as? String else {
+                reason = "无法读取 Skydive 指令框内容"
+                return .waiting
+            }
+            guard draft.isEmpty else { fail("Skydive 文字框已有草稿，已保留，未提交。") }
+            // A verified in-progress task can use a different placeholder.
+            guard relay || get(field, "AXPlaceholderValue") as? String == "Control computer" else {
+                reason = "Skydive 尚未进入文字待命状态，请确认已退出语音且显示 Control computer"
+                return .waiting
+            }
+            guard get(field, "AXEnabled") as? Bool != false else {
+                reason = "Skydive 文字框已禁用"
+                return .waiting
+            }
+            let changed = candidate != field
+            if changed {
+                candidate = field
+                if !focused(field, in: root) {
+                    if AXUIElementSetAttributeValue(field, "AXFocused" as CFString, kCFBooleanTrue) != .success {
+                        _ = press(field)
+                    }
+                }
+            }
+            reason = "Skydive 文字框焦点不稳定"
+            return !changed && focused(field, in: root) ? .ready : .waiting
+        }
+        if ready, let field = candidate { return (root, field) }
     }
-    guard get(field, "AXValue") as? String == "" else { fail("存在草稿或无法读取文字框，已停止。") }
-    if !focused(field, in: root) {
-        _ = press(field)
-        AXUIElementSetAttributeValue(field, "AXFocused" as CFString, kCFBooleanTrue)
-    }
-    verifyEditor(field, in: root, expected: "", relay: relay)
-    return (root, field)
+    fail("自动重试后仍未就绪。\(reason)，未提交。")
 }
 #endif
 
@@ -665,7 +714,7 @@ func run() -> Int32 {
     var args = Array(CommandLine.arguments.dropFirst())
     guard !args.isEmpty else { fail(usage) }
     let action = args.removeFirst()
-    if action == "--version" && args.isEmpty { print("skylive 4.5.0"); return 0 }
+    if action == "--version" && args.isEmpty { print("skylive 4.6.0"); return 0 }
     let delegated = action == "delegate"
     if delegated && args.contains("--status-only") { fail("委派必须等待标题结果。") }
     let statusOnly = action == "send" && args.first == "--status-only"

@@ -10,7 +10,7 @@ import tempfile
 import time
 import unittest
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "skylive/scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "skydive-control/scripts"
 TEXT = "只测试：中文 'hello' $HOME"
 
 

@@ -1,14 +1,14 @@
 # skylive
 
-skylive 是连接智能体与 Skydive 的第三方技能。你用语音或文字下达指令，Skydive 操作 Mac，智能体在对话中回复结果。
+skylive 通过 `skydive-control` 技能连接智能体与 Skydive。你用语音或文字下达指令，Skydive 操作 Mac，智能体在对话中回复结果。
 
 ## 安装
 
 把下面这句话发给支持安装技能的智能体。
 
-> 请从 https://github.com/ToTXoX/skylive 安装 `skylive/` 目录中的技能。
+> 请从 https://github.com/ToTXoX/skylive 安装 `skydive-control/` 目录中的技能。
 
-也可以将 [skylive/](skylive/) 复制到智能体的技能目录。支持 Apple 芯片和 Intel Mac，无需编译。
+也可以将 [skydive-control/](skydive-control/) 复制到智能体的技能目录。支持 Apple 芯片和 Intel Mac，无需编译。
 
 ## 使用示例
 

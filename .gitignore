@@ -7,7 +7,7 @@ __pycache__/
 .pytest_cache/
 
 # Keep the universal CLI in Git. Ignore only temporary build directories.
-/skylive/scripts/build.*/
+/skydive-control/scripts/build.*/
 
 # Local experiments, screenshots and task history
 /research/
